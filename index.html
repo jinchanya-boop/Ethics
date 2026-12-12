@@ -705,36 +705,84 @@
         }
 
         // --- Admin Logic ---
+        // รหัสผ่านตรวจที่ Apps Script เท่านั้น หน้าเว็บเก็บแค่ token ชั่วคราว (หายเมื่อปิดแท็บ)
+        const TOKEN_KEY = 'ethics_admin_token';
+
+        function getAdminToken() {
+            try { return sessionStorage.getItem(TOKEN_KEY) || ''; } catch (e) { return ''; }
+        }
+        function setAdminToken(token) {
+            try {
+                if (token) sessionStorage.setItem(TOKEN_KEY, token);
+                else sessionStorage.removeItem(TOKEN_KEY);
+            } catch (e) { /* ไม่รองรับ sessionStorage */ }
+        }
+
+        function openAdminSection() {
+            showSection('admin');
+            if(currentData.length === 0) loadDashboardData();
+            else applyFilters();
+        }
+
         function loginAdmin() {
+            // ถ้ายังมี token อยู่ เข้าหน้าผู้บริหารได้เลย (เซิร์ฟเวอร์จะตรวจอีกครั้งตอนบันทึก)
+            if (getAdminToken()) {
+                openAdminSection();
+                return;
+            }
+
             Swal.fire({
                 title: 'เข้าสู่ระบบผู้บริหาร',
                 input: 'password',
                 inputPlaceholder: 'ใส่รหัสผ่าน...',
+                inputAttributes: { autocomplete: 'current-password' },
                 showCancelButton: true,
                 confirmButtonText: 'เข้าสู่ระบบ',
                 cancelButtonText: 'ยกเลิก',
-                confirmButtonColor: '#3F5EFB'
-            }).then((result) => {
-                if (result.isConfirmed) {
-                    if (result.value === 'admin999') {
-                        Swal.fire({
-                            icon: 'success',
-                            title: 'เข้าสู่ระบบสำเร็จ',
-                            timer: 1500,
-                            showConfirmButton: false
-                        }).then(() => {
-                            showSection('admin');
-                            if(currentData.length === 0) loadDashboardData();
-                            else applyFilters();
-                        });
-                    } else {
-                        Swal.fire({ icon: 'error', title: 'รหัสผ่านไม่ถูกต้อง' });
+                confirmButtonColor: '#3F5EFB',
+                showLoaderOnConfirm: true,
+                allowOutsideClick: () => !Swal.isLoading(),
+                preConfirm: async (password) => {
+                    if (!password) {
+                        Swal.showValidationMessage('กรุณาใส่รหัสผ่าน');
+                        return false;
                     }
+                    try {
+                        const params = new URLSearchParams();
+                        params.append('action', 'login');
+                        params.append('password', password);
+                        const response = await fetch(SCRIPT_URL, { method: 'POST', body: params });
+                        const result = await response.json();
+                        if (result.status === 'success' && result.token) return result.token;
+                        Swal.showValidationMessage(result.message || 'รหัสผ่านไม่ถูกต้อง');
+                        return false;
+                    } catch (err) {
+                        Swal.showValidationMessage('เชื่อมต่อเซิร์ฟเวอร์ไม่ได้ กรุณาลองใหม่');
+                        return false;
+                    }
+                }
+            }).then((result) => {
+                if (result.isConfirmed && result.value) {
+                    setAdminToken(result.value);
+                    Swal.fire({
+                        icon: 'success',
+                        title: 'เข้าสู่ระบบสำเร็จ',
+                        timer: 1500,
+                        showConfirmButton: false
+                    }).then(openAdminSection);
                 }
             });
         }
 
         function logoutAdmin() {
+            const token = getAdminToken();
+            setAdminToken('');
+            if (token) {
+                const params = new URLSearchParams();
+                params.append('action', 'logout');
+                params.append('token', token);
+                fetch(SCRIPT_URL, { method: 'POST', body: params }).catch(() => {});
+            }
             showSection('dashboard');
             Swal.fire({
                 toast: true, position: 'top-end', icon: 'info', title: 'ออกจากระบบแล้ว', showConfirmButton: false, timer: 2000
@@ -801,6 +849,7 @@
             params.append('row', rowNum);
             params.append('status', status);
             params.append('comment', comment);
+            params.append('token', getAdminToken());
 
             try {
                 const response = await fetch(SCRIPT_URL, {
@@ -808,6 +857,14 @@
                     body: params
                 });
                 const result = await response.json();
+
+                if (result.status === 'unauthorized') {
+                    setAdminToken('');
+                    await Swal.fire({ icon: 'warning', title: 'กรุณาเข้าสู่ระบบใหม่', text: result.message || 'หมดเวลาการเข้าสู่ระบบ' });
+                    showSection('dashboard');
+                    loginAdmin();
+                    return;
+                }
 
                 if(result.status === 'success') {
                     Swal.fire({ icon: 'success', title: 'อัปเดตสำเร็จ', timer: 1500, showConfirmButton: false });
